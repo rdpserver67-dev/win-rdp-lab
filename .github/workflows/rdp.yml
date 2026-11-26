@@ -1,0 +1,283 @@
+name: RDP
+
+on:
+  workflow_dispatch:
+
+jobs:
+  secure-rdp:
+    runs-on: windows-latest
+    timeout-minutes: 3600
+
+    steps:
+      - name: Extreme Tiny11 / LTSC Cleanup & Debloat
+        run: |
+          Write-Host "Starting extreme Tiny11 / LTSC cleanup..."
+
+          # 1. Remove ALL Appx / Store packages except Edge, Store, Notepad & core system dependencies
+          $keepAppxPatterns = @(
+            "*MicrosoftEdge*",
+            "*WindowsStore*",
+            "*WindowsNotepad*",
+            "*DesktopAppInstaller*",
+            "*VCLibs*",
+            "*UI.Xaml*",
+            "*NET.Native*",
+            "*SecHealthUI*",
+            "*ShellExperienceHost*",
+            "*StartMenuExperienceHost*",
+            "*Windows.Search*",
+            "*AAD.BrokerPlugin*",
+            "*AccountsControl*",
+            "*CredDialogHost*",
+            "*LockApp*"
+          )
+
+          Get-AppxPackage -AllUsers | ForEach-Object {
+            $pkgName = $_.Name
+            $shouldKeep = $false
+            foreach ($pattern in $keepAppxPatterns) {
+              if ($pkgName -like $pattern) {
+                $shouldKeep = $true
+                break
+              }
+            }
+            if (-not $shouldKeep) {
+              Remove-AppxPackage -Package $_.PackageFullName -AllUsers -ErrorAction SilentlyContinue
+            }
+          }
+
+          Get-AppxProvisionedPackage -Online | ForEach-Object {
+            $pkgName = $_.DisplayName
+            $shouldKeep = $false
+            foreach ($pattern in $keepAppxPatterns) {
+              if ($pkgName -like $pattern) {
+                $shouldKeep = $true
+                break
+              }
+            }
+            if (-not $shouldKeep) {
+              Remove-AppxProvisionedPackage -Online -PackageName $_.PackageName -ErrorAction SilentlyContinue | Out-Null
+            }
+          }
+
+          # 2. Uninstall third-party Win32 programs (keep Edge, Notepad, Windows system components, GitHub Runner)
+          $keepWin32Regex = "Microsoft Edge|Microsoft Visual C\+\+|Windows|Update|Servicing|Driver|Hyper-V|Azure|GitHub|App Installer"
+          $uninstallKeys = @(
+            "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
+            "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
+          )
+
+          Get-ItemProperty $uninstallKeys -ErrorAction SilentlyContinue | Where-Object {
+            $_.DisplayName -and ($_.DisplayName -notmatch $keepWin32Regex) -and (-not $_.SystemComponent)
+          } | ForEach-Object {
+            Write-Host "Uninstalling: $($_.DisplayName)"
+            if ($_.UninstallString -match "msiexec\.exe") {
+              $guid = [regex]::Match($_.UninstallString, "\{[0-9A-Fa-f\-]+\}").Value
+              if ($guid) {
+                Start-Process "msiexec.exe" -ArgumentList "/x", $guid, "/qn", "/norestart" -Wait -ErrorAction SilentlyContinue
+              }
+            } elseif ($_.QuietUninstallString) {
+              Start-Process "cmd.exe" -ArgumentList "/c", $_.QuietUninstallString -Wait -ErrorAction SilentlyContinue
+            }
+          }
+
+          # 3. Disable telemetry, widgets, consumer features, Cortana, background apps & bloat services
+          New-Item -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection" -Force | Out-Null
+          Set-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection" -Name "AllowTelemetry" -Value 0 -Force
+
+          New-Item -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent" -Force | Out-Null
+          Set-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent" -Name "DisableWindowsConsumerFeatures" -Value 1 -Force
+
+          New-Item -Path "HKLM:\SOFTWARE\Policies\Microsoft\Dsh" -Force | Out-Null
+          Set-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Microsoft\Dsh" -Name "AllowNewsAndInterests" -Value 0 -Force
+
+          New-Item -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search" -Force | Out-Null
+          Set-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search" -Name "AllowCortana" -Value 0 -Force
+
+          New-Item -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy" -Force | Out-Null
+          Set-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy" -Name "LetAppsRunInBackground" -Value 2 -Force
+
+          $servicesToDisable = @(
+            "DiagTrack", "dmwappushservice", "MapsBroker", "RetailDemo",
+            "XblAuthManager", "XblGameSave", "XboxNetApiSvc", "XboxGipSvc",
+            "WMPNetworkSvc", "WerSvc", "Fax", "TabletInputService", "wisvc"
+          )
+          foreach ($svc in $servicesToDisable) {
+            Stop-Service -Name $svc -Force -ErrorAction SilentlyContinue
+            Set-Service -Name $svc -StartupType Disabled -ErrorAction SilentlyContinue
+          }
+
+          # 4. Wipe all pre-installed dev toolchains, browsers, SDKs, VS Code & caches
+          $foldersToRemove = @(
+            "C:\Android",
+            "C:\Program Files (x86)\Android",
+            "C:\Program Files\Microsoft VS Code",
+            "C:\Program Files (x86)\Microsoft VS Code",
+            "C:\Program Files\Google",
+            "C:\Program Files (x86)\Google",
+            "C:\Program Files\Mozilla Firefox",
+            "C:\Program Files\Microsoft SQL Server",
+            "C:\Program Files\dotnet",
+            "C:\Program Files (x86)\dotnet",
+            "C:\Program Files\Java",
+            "C:\Program Files\Eclipse Adoptium",
+            "C:\Program Files\Go",
+            "C:\Program Files\Rust",
+            "C:\Program Files\LLVM",
+            "C:\Program Files\Git",
+            "C:\Program Files\nodejs",
+            "C:\Program Files\Docker",
+            "C:\Program Files\CMake",
+            "C:\Program Files\7-Zip",
+            "C:\Program Files (x86)\Microsoft Visual Studio",
+            "C:\Program Files\Microsoft Visual Studio",
+            "C:\ProgramData\Microsoft\VisualStudio",
+            "C:\ProgramData\Package Cache",
+            "C:\ProgramData\chocolatey",
+            "C:\hostedtoolcache",
+            "C:\SeleniumWebDrivers",
+            "C:\Miniconda",
+            "C:\Miniconda3",
+            "C:\Strawberry",
+            "C:\msys64",
+            "C:\vcpkg",
+            "C:\tools",
+            "C:\Users\runneradmin\.vscode",
+            "C:\Users\runneradmin\.dotnet",
+            "C:\Users\runneradmin\.nuget",
+            "C:\Users\runneradmin\.cargo",
+            "C:\Users\runneradmin\.rustup"
+          )
+
+          foreach ($folder in $foldersToRemove) {
+            if (Test-Path $folder) {
+              Write-Host "Removing: $folder"
+              Remove-Item -Path $folder -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }
+
+          # 5. Clean temp files, prefetch & update caches
+          $tempPaths = @(
+            "$env:TEMP\*",
+            "C:\Windows\Temp\*",
+            "C:\Windows\Prefetch\*",
+            "C:\Windows\SoftwareDistribution\Download\*"
+          )
+          foreach ($tp in $tempPaths) {
+            Remove-Item -Path $tp -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+          Write-Host "Verification - Kept Core Apps:"
+          Get-AppxPackage -AllUsers | Where-Object {
+            $_.Name -like "*MicrosoftEdge*" -or $_.Name -like "*WindowsStore*" -or $_.Name -like "*WindowsNotepad*"
+          } | Select-Object Name, Version
+
+          Get-PSDrive C | Select-Object Name, @{Name="Free(GB)";Expression={[math]::Round($_.Free/1GB,2)}}
+
+      - name: Configure Core RDP Settings & Pagefile
+        run: |
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "SecurityLayer" -Value 0 -Force
+
+          Set-CimInstance -Query "Select * from Win32_ComputerSystem" -Property @{AutomaticManagedPagefile=$False}
+          Set-CimInstance -Query "Select * from Win32_PageFileSetting Where Name like 'C:%'" -Property @{InitialSize = 8192; MaximumSize = 8192}
+
+          netsh advfirewall firewall delete rule name="RDP-Tailscale"
+          netsh advfirewall firewall add rule name="RDP-Tailscale" dir=in action=allow protocol=TCP localport=3389
+          Restart-Service -Name TermService -Force
+
+      - name: Create RDP User with Secure Password
+        run: |
+          Add-Type -AssemblyName System.Security
+          $charSet = @{
+              Upper   = [char[]](65..90)
+              Lower   = [char[]](97..122)
+              Number  = [char[]](48..57)
+              Special = ([char[]](33..47) + [char[]](58..64) + [char[]](91..96) + [char[]](123..126))
+          }
+          $rawPassword = @()
+          $rawPassword += $charSet.Upper | Get-Random -Count 4
+          $rawPassword += $charSet.Lower | Get-Random -Count 4
+          $rawPassword += $charSet.Number | Get-Random -Count 4
+          $rawPassword += $charSet.Special | Get-Random -Count 4
+          $password = -join ($rawPassword | Sort-Object { Get-Random })
+          $securePass = ConvertTo-SecureString $password -AsPlainText -Force
+          New-LocalUser -Name "RDP" -Password $securePass -AccountNeverExpires
+          Add-LocalGroupMember -Group "Administrators" -Member "RDP"
+          Add-LocalGroupMember -Group "Remote Desktop Users" -Member "RDP"
+
+          echo "RDP_CREDS=User: RDP | Password: $password" >> $env:GITHUB_ENV
+
+          if (-not (Get-LocalUser -Name "RDP")) {
+              Write-Error "User creation failed"
+              exit 1
+          }
+
+      - name: Checkout Repository Files
+        uses: actions/checkout@v4
+
+      - name: Prepare User Desktop & Copy Apply Folder
+        run: |
+          $desktop = "C:\Users\RDP\Desktop"
+          $sourceDir = Join-Path (Get-Location) "Apply"
+          $targetDir = Join-Path $desktop "Apply"
+          New-Item -ItemType Directory -Force -Path $desktop | Out-Null
+
+          if (Test-Path $sourceDir) {
+            Copy-Item -Path $sourceDir -Destination $targetDir -Recurse -Force
+            Write-Host "Copied 'Apply' folder to Desktop:"
+            Get-ChildItem -Path $targetDir | Select-Object Name, Length
+          } else {
+            Write-Host "No 'Apply' folder found in repo; Desktop ready."
+          }
+
+      - name: Install Tailscale
+        run: |
+          $tsUrl = "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
+          $installerPath = "$env:TEMP\tailscale.msi"
+
+          Invoke-WebRequest -Uri $tsUrl -OutFile $installerPath
+          Start-Process msiexec.exe -ArgumentList "/i", "`"$installerPath`"", "/quiet", "/norestart" -Wait
+          Remove-Item $installerPath -Force
+
+      - name: Establish Tailscale Connection
+        run: |
+          & "$env:ProgramFiles\Tailscale\tailscale.exe" up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname=gh-runner-$env:GITHUB_RUN_ID
+
+          $tsIP = $null
+          $retries = 0
+          while (-not $tsIP -and $retries -lt 10) {
+              $tsIP = & "$env:ProgramFiles\Tailscale\tailscale.exe" ip -4
+              Start-Sleep -Seconds 5
+              $retries++
+          }
+
+          if (-not $tsIP) {
+              Write-Error "Tailscale IP not assigned. Exiting."
+              exit 1
+          }
+          echo "TAILSCALE_IP=$tsIP" >> $env:GITHUB_ENV
+
+      - name: Verify RDP Accessibility
+        run: |
+          Write-Host "Tailscale IP: $env:TAILSCALE_IP"
+          $testResult = Test-NetConnection -ComputerName $env:TAILSCALE_IP -Port 3389
+          if (-not $testResult.TcpTestSucceeded) {
+              Write-Error "TCP connection to RDP port 3389 failed"
+              exit 1
+          }
+          Write-Host "TCP connectivity successful!"
+
+      - name: Maintain Connection
+        run: |
+          Write-Host "`n=== RDP ACCESS ==="
+          Write-Host "Address: $env:TAILSCALE_IP"
+          Write-Host "Username: RDP"
+          Write-Host "Password: $(echo $env:RDP_CREDS)"
+          Write-Host "==================`n"
+
+          while ($true) {
+              Write-Host "[$(Get-Date)] RDP Active - Cancel workflow to terminate"
+              Start-Sleep -Seconds 300
+          }
