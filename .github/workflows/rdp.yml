@@ -13,7 +13,6 @@ jobs:
         run: |
           Write-Host "Starting extreme Tiny11 / LTSC cleanup..."
 
-          # 1. Remove ALL Appx / Store packages except Edge, Store, Notepad & core system dependencies
           $keepAppxPatterns = @(
             "*MicrosoftEdge*",
             "*WindowsStore*",
@@ -32,7 +31,7 @@ jobs:
             "*LockApp*"
           )
 
-          Get-AppxPackage -AllUsers | ForEach-Object {
+          Get-AppxPackage | ForEach-Object {
             $pkgName = $_.Name
             $shouldKeep = $false
             foreach ($pattern in $keepAppxPatterns) {
@@ -42,11 +41,15 @@ jobs:
               }
             }
             if (-not $shouldKeep) {
-              Remove-AppxPackage -Package $_.PackageFullName -AllUsers -ErrorAction SilentlyContinue
+              try {
+                Remove-AppxPackage -Package $_.PackageFullName -ErrorAction Stop
+              } catch {
+                Write-Host "Skipped protected Appx: $pkgName"
+              }
             }
           }
 
-          Get-AppxProvisionedPackage -Online | ForEach-Object {
+          Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | ForEach-Object {
             $pkgName = $_.DisplayName
             $shouldKeep = $false
             foreach ($pattern in $keepAppxPatterns) {
@@ -56,11 +59,14 @@ jobs:
               }
             }
             if (-not $shouldKeep) {
-              Remove-AppxProvisionedPackage -Online -PackageName $_.PackageName -ErrorAction SilentlyContinue | Out-Null
+              try {
+                Remove-AppxProvisionedPackage -Online -PackageName $_.PackageName -ErrorAction Stop | Out-Null
+              } catch {
+                Write-Host "Skipped provisioned Appx: $pkgName"
+              }
             }
           }
 
-          # 2. Uninstall third-party Win32 programs (keep Edge, Notepad, Windows system components, GitHub Runner)
           $keepWin32Regex = "Microsoft Edge|Microsoft Visual C\+\+|Windows|Update|Servicing|Driver|Hyper-V|Azure|GitHub|App Installer"
           $uninstallKeys = @(
             "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
@@ -81,7 +87,6 @@ jobs:
             }
           }
 
-          # 3. Disable telemetry, widgets, consumer features, Cortana, background apps & bloat services
           New-Item -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection" -Force | Out-Null
           Set-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection" -Name "AllowTelemetry" -Value 0 -Force
 
@@ -107,7 +112,6 @@ jobs:
             Set-Service -Name $svc -StartupType Disabled -ErrorAction SilentlyContinue
           }
 
-          # 4. Wipe all pre-installed dev toolchains, browsers, SDKs, VS Code & caches
           $foldersToRemove = @(
             "C:\Android",
             "C:\Program Files (x86)\Android",
@@ -156,7 +160,6 @@ jobs:
             }
           }
 
-          # 5. Clean temp files, prefetch & update caches
           $tempPaths = @(
             "$env:TEMP\*",
             "C:\Windows\Temp\*",
@@ -281,3 +284,4 @@ jobs:
               Write-Host "[$(Get-Date)] RDP Active - Cancel workflow to terminate"
               Start-Sleep -Seconds 300
           }
+
