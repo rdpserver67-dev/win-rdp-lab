@@ -9,171 +9,54 @@ jobs:
     timeout-minutes: 3600
 
     steps:
-      - name: Extreme Tiny11 / LTSC Cleanup & Debloat
+      - name: Fast Cleanup & Debloat
         run: |
-          Write-Host "Starting extreme Tiny11 / LTSC cleanup..."
+          Write-Host "Starting fast cleanup..."
 
-          $keepAppxPatterns = @(
-            "*MicrosoftEdge*",
-            "*WindowsStore*",
-            "*WindowsNotepad*",
-            "*DesktopAppInstaller*",
-            "*VCLibs*",
-            "*UI.Xaml*",
-            "*NET.Native*",
-            "*SecHealthUI*",
-            "*ShellExperienceHost*",
-            "*StartMenuExperienceHost*",
-            "*Windows.Search*",
-            "*AAD.BrokerPlugin*",
-            "*AccountsControl*",
-            "*CredDialogHost*",
-            "*LockApp*"
-          )
-
-          Get-AppxPackage | ForEach-Object {
-            $pkgName = $_.Name
-            $shouldKeep = $false
-            foreach ($pattern in $keepAppxPatterns) {
-              if ($pkgName -like $pattern) {
-                $shouldKeep = $true
-                break
-              }
-            }
-            if (-not $shouldKeep) {
-              try {
-                Remove-AppxPackage -Package $_.PackageFullName -ErrorAction Stop
-              } catch {
-                Write-Host "Skipped protected Appx: $pkgName"
-              }
-            }
-          }
-
-          Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | ForEach-Object {
-            $pkgName = $_.DisplayName
-            $shouldKeep = $false
-            foreach ($pattern in $keepAppxPatterns) {
-              if ($pkgName -like $pattern) {
-                $shouldKeep = $true
-                break
-              }
-            }
-            if (-not $shouldKeep) {
-              try {
-                Remove-AppxProvisionedPackage -Online -PackageName $_.PackageName -ErrorAction Stop | Out-Null
-              } catch {
-                Write-Host "Skipped provisioned Appx: $pkgName"
-              }
-            }
-          }
-
-          $keepWin32Regex = "Microsoft Edge|Microsoft Visual C\+\+|Windows|Update|Servicing|Driver|Hyper-V|Azure|GitHub|App Installer"
-          $uninstallKeys = @(
-            "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
-            "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
-          )
-
-          Get-ItemProperty $uninstallKeys -ErrorAction SilentlyContinue | Where-Object {
-            $_.DisplayName -and ($_.DisplayName -notmatch $keepWin32Regex) -and (-not $_.SystemComponent)
-          } | ForEach-Object {
-            Write-Host "Uninstalling: $($_.DisplayName)"
-            if ($_.UninstallString -match "msiexec\.exe") {
-              $guid = [regex]::Match($_.UninstallString, "\{[0-9A-Fa-f\-]+\}").Value
-              if ($guid) {
-                Start-Process "msiexec.exe" -ArgumentList "/x", $guid, "/qn", "/norestart" -Wait -ErrorAction SilentlyContinue
-              }
-            } elseif ($_.QuietUninstallString) {
-              Start-Process "cmd.exe" -ArgumentList "/c", $_.QuietUninstallString -Wait -ErrorAction SilentlyContinue
-            }
+          $keepAppx = "*MicrosoftEdge*|*WindowsStore*|*WindowsNotepad*|*DesktopAppInstaller*|*VCLibs*|*UI.Xaml*|*NET.Native*|*SecHealthUI*"
+          Get-AppxPackage | Where-Object { $_.Name -notmatch $keepAppx } | ForEach-Object {
+            try {
+              Remove-AppxPackage -Package $_.PackageFullName -ErrorAction Stop
+            } catch {}
           }
 
           New-Item -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection" -Force | Out-Null
           Set-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection" -Name "AllowTelemetry" -Value 0 -Force
 
-          New-Item -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent" -Force | Out-Null
-          Set-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent" -Name "DisableWindowsConsumerFeatures" -Value 1 -Force
-
-          New-Item -Path "HKLM:\SOFTWARE\Policies\Microsoft\Dsh" -Force | Out-Null
-          Set-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Microsoft\Dsh" -Name "AllowNewsAndInterests" -Value 0 -Force
-
-          New-Item -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search" -Force | Out-Null
-          Set-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search" -Name "AllowCortana" -Value 0 -Force
-
-          New-Item -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy" -Force | Out-Null
-          Set-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy" -Name "LetAppsRunInBackground" -Value 2 -Force
-
-          $servicesToDisable = @(
-            "DiagTrack", "dmwappushservice", "MapsBroker", "RetailDemo",
-            "XblAuthManager", "XblGameSave", "XboxNetApiSvc", "XboxGipSvc",
-            "WMPNetworkSvc", "WerSvc", "Fax", "TabletInputService", "wisvc"
-          )
-          foreach ($svc in $servicesToDisable) {
+          foreach ($svc in @("DiagTrack", "dmwappushservice", "MapsBroker", "RetailDemo", "XblAuthManager", "XblGameSave", "XboxNetApiSvc", "WMPNetworkSvc", "WerSvc")) {
             Stop-Service -Name $svc -Force -ErrorAction SilentlyContinue
             Set-Service -Name $svc -StartupType Disabled -ErrorAction SilentlyContinue
           }
 
-          $foldersToRemove = @(
+          foreach ($folder in @(
             "C:\Android",
             "C:\Program Files (x86)\Android",
             "C:\Program Files\Microsoft VS Code",
-            "C:\Program Files (x86)\Microsoft VS Code",
             "C:\Program Files\Google",
-            "C:\Program Files (x86)\Google",
             "C:\Program Files\Mozilla Firefox",
-            "C:\Program Files\Microsoft SQL Server",
             "C:\Program Files\dotnet",
-            "C:\Program Files (x86)\dotnet",
             "C:\Program Files\Java",
-            "C:\Program Files\Eclipse Adoptium",
             "C:\Program Files\Go",
             "C:\Program Files\Rust",
-            "C:\Program Files\LLVM",
             "C:\Program Files\Git",
             "C:\Program Files\nodejs",
             "C:\Program Files\Docker",
-            "C:\Program Files\CMake",
-            "C:\Program Files\7-Zip",
-            "C:\Program Files (x86)\Microsoft Visual Studio",
-            "C:\Program Files\Microsoft Visual Studio",
-            "C:\ProgramData\Microsoft\VisualStudio",
-            "C:\ProgramData\Package Cache",
-            "C:\ProgramData\chocolatey",
             "C:\hostedtoolcache",
             "C:\SeleniumWebDrivers",
             "C:\Miniconda",
             "C:\Miniconda3",
-            "C:\Strawberry",
             "C:\msys64",
             "C:\vcpkg",
-            "C:\tools",
-            "C:\Users\runneradmin\.vscode",
-            "C:\Users\runneradmin\.dotnet",
-            "C:\Users\runneradmin\.nuget",
-            "C:\Users\runneradmin\.cargo",
-            "C:\Users\runneradmin\.rustup"
-          )
-
-          foreach ($folder in $foldersToRemove) {
+            "C:\tools"
+          )) {
             if (Test-Path $folder) {
-              Write-Host "Removing: $folder"
               Remove-Item -Path $folder -Recurse -Force -ErrorAction SilentlyContinue
             }
           }
 
-          $tempPaths = @(
-            "$env:TEMP\*",
-            "C:\Windows\Temp\*",
-            "C:\Windows\Prefetch\*",
-            "C:\Windows\SoftwareDistribution\Download\*"
-          )
-          foreach ($tp in $tempPaths) {
+          foreach ($tp in @("$env:TEMP\*", "C:\Windows\Temp\*", "C:\Windows\Prefetch\*")) {
             Remove-Item -Path $tp -Recurse -Force -ErrorAction SilentlyContinue
           }
-
-          Write-Host "Verification - Kept Core Apps:"
-          Get-AppxPackage -AllUsers | Where-Object {
-            $_.Name -like "*MicrosoftEdge*" -or $_.Name -like "*WindowsStore*" -or $_.Name -like "*WindowsNotepad*"
-          } | Select-Object Name, Version
 
           Get-PSDrive C | Select-Object Name, @{Name="Free(GB)";Expression={[math]::Round($_.Free/1GB,2)}}
 
@@ -184,7 +67,7 @@ jobs:
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "SecurityLayer" -Value 0 -Force
 
           Set-CimInstance -Query "Select * from Win32_ComputerSystem" -Property @{AutomaticManagedPagefile=$False}
-          Set-CimInstance -Query "Select * from Win32_PageFileSetting Where Name like 'C:%'" -Property @{InitialSize = 8192; MaximumSize = 8192}
+          Set-CimInstance -Query "Select * from Win32_PageFileSetting Where Name like 'C:%'" -Property @{InitialSize = 4096; MaximumSize = 4096}
 
           netsh advfirewall firewall delete rule name="RDP-Tailscale"
           netsh advfirewall firewall add rule name="RDP-Tailscale" dir=in action=allow protocol=TCP localport=3389
@@ -284,4 +167,3 @@ jobs:
               Write-Host "[$(Get-Date)] RDP Active - Cancel workflow to terminate"
               Start-Sleep -Seconds 300
           }
-
