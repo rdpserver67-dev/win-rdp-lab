@@ -9,90 +9,35 @@ jobs:
     timeout-minutes: 3600
 
     steps:
-      - name: Fast Cleanup & Debloat
+      - name: Configure Core RDP Settings
         run: |
-          Write-Host "Starting fast cleanup..."
+          # Enable Remote Desktop and disable Network Level Authentication (if needed)
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' `
+                             -Name "fDenyTSConnections" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
+                             -Name "UserAuthentication" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
+                             -Name "SecurityLayer" -Value 0 -Force
 
-          $keepAppx = @(
-            "*MicrosoftEdge*",
-            "*WindowsStore*",
-            "*WindowsNotepad*",
-            "*DesktopAppInstaller*",
-            "*VCLibs*",
-            "*UI.Xaml*",
-            "*NET.Native*",
-            "*SecHealthUI*"
-          )
-          Get-AppxPackage | Where-Object {
-            $name = $_.Name
-            -not ($keepAppx | Where-Object { $name -like $_ })
-          } | ForEach-Object {
-            try {
-              Remove-AppxPackage -Package $_.PackageFullName -ErrorAction Stop
-            } catch {}
-          }
-
-          New-Item -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection" -Force | Out-Null
-          Set-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection" -Name "AllowTelemetry" -Value 0 -Force
-
-          foreach ($svc in @("DiagTrack", "dmwappushservice", "MapsBroker", "RetailDemo", "XblAuthManager", "XblGameSave", "XboxNetApiSvc", "WMPNetworkSvc", "WerSvc")) {
-            Stop-Service -Name $svc -Force -ErrorAction SilentlyContinue
-            Set-Service -Name $svc -StartupType Disabled -ErrorAction SilentlyContinue
-          }
-
-          foreach ($folder in @(
-            "C:\Android",
-            "C:\Program Files (x86)\Android",
-            "C:\Program Files\Microsoft VS Code",
-            "C:\Program Files\Google",
-            "C:\Program Files\Mozilla Firefox",
-            "C:\Program Files\dotnet",
-            "C:\Program Files\Java",
-            "C:\Program Files\Go",
-            "C:\Program Files\Rust",
-            "C:\Program Files\Git",
-            "C:\Program Files\nodejs",
-            "C:\Program Files\Docker",
-            "C:\hostedtoolcache",
-            "C:\SeleniumWebDrivers",
-            "C:\Miniconda",
-            "C:\Miniconda3",
-            "C:\msys64",
-            "C:\vcpkg",
-            "C:\tools"
-          )) {
-            if (Test-Path $folder) {
-              Remove-Item -Path $folder -Recurse -Force -ErrorAction SilentlyContinue
-            }
-          }
-
-          foreach ($tp in @("$env:TEMP\*", "C:\Windows\Temp\*", "C:\Windows\Prefetch\*")) {
-            Remove-Item -Path $tp -Recurse -Force -ErrorAction SilentlyContinue
-          }
-
-          Get-PSDrive C | Select-Object Name, @{Name="Free(GB)";Expression={[math]::Round($_.Free/1GB,2)}}
-
-      - name: Configure Core RDP Settings & Pagefile
-        run: |
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0 -Force
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 0 -Force
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "SecurityLayer" -Value 0 -Force
-
-          Set-CimInstance -Query "Select * from Win32_ComputerSystem" -Property @{AutomaticManagedPagefile=$False}
-          Set-CimInstance -Query "Select * from Win32_PageFileSetting Where Name like 'C:%'" -Property @{InitialSize = 4096; MaximumSize = 4096}
-
+          # Remove any existing rule with the same name to avoid duplication
           netsh advfirewall firewall delete rule name="RDP-Tailscale"
-          netsh advfirewall firewall add rule name="RDP-Tailscale" dir=in action=allow protocol=TCP localport=3389
+          
+          # For testing, allow any incoming connection on port 3389
+          netsh advfirewall firewall add rule name="RDP-Tailscale" `
+            dir=in action=allow protocol=TCP localport=3389
+
+          # (Optional) Restart the Remote Desktop service to ensure changes take effect
           Restart-Service -Name TermService -Force
 
       - name: Create RDP User with Secure Password
         run: |
           Add-Type -AssemblyName System.Security
           $charSet = @{
-              Upper   = [char[]](65..90)
-              Lower   = [char[]](97..122)
-              Number  = [char[]](48..57)
-              Special = ([char[]](33..47) + [char[]](58..64) + [char[]](91..96) + [char[]](123..126))
+              Upper   = [char[]](65..90)      # A-Z
+              Lower   = [char[]](97..122)     # a-z
+              Number  = [char[]](48..57)      # 0-9
+              Special = ([char[]](33..47) + [char[]](58..64) +
+                         [char[]](91..96) + [char[]](123..126)) # Special characters
           }
           $rawPassword = @()
           $rawPassword += $charSet.Upper | Get-Random -Count 4
@@ -104,45 +49,29 @@ jobs:
           New-LocalUser -Name "RDP" -Password $securePass -AccountNeverExpires
           Add-LocalGroupMember -Group "Administrators" -Member "RDP"
           Add-LocalGroupMember -Group "Remote Desktop Users" -Member "RDP"
-
+          
           echo "RDP_CREDS=User: RDP | Password: $password" >> $env:GITHUB_ENV
-
+          
           if (-not (Get-LocalUser -Name "RDP")) {
               Write-Error "User creation failed"
               exit 1
-          }
-
-      - name: Checkout Repository Files
-        uses: actions/checkout@v4
-
-      - name: Prepare User Desktop & Copy Apply Folder
-        run: |
-          $desktop = "C:\Users\RDP\Desktop"
-          $sourceDir = Join-Path (Get-Location) "Apply"
-          $targetDir = Join-Path $desktop "Apply"
-          New-Item -ItemType Directory -Force -Path $desktop | Out-Null
-
-          if (Test-Path $sourceDir) {
-            Copy-Item -Path $sourceDir -Destination $targetDir -Recurse -Force
-            Write-Host "Copied 'Apply' folder to Desktop:"
-            Get-ChildItem -Path $targetDir | Select-Object Name, Length
-          } else {
-            Write-Host "No 'Apply' folder found in repo; Desktop ready."
           }
 
       - name: Install Tailscale
         run: |
           $tsUrl = "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
           $installerPath = "$env:TEMP\tailscale.msi"
-
+          
           Invoke-WebRequest -Uri $tsUrl -OutFile $installerPath
           Start-Process msiexec.exe -ArgumentList "/i", "`"$installerPath`"", "/quiet", "/norestart" -Wait
           Remove-Item $installerPath -Force
 
       - name: Establish Tailscale Connection
         run: |
+          # Bring up Tailscale with the provided auth key and set a unique hostname
           & "$env:ProgramFiles\Tailscale\tailscale.exe" up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname=gh-runner-$env:GITHUB_RUN_ID
-
+          
+          # Wait for Tailscale to assign an IP
           $tsIP = $null
           $retries = 0
           while (-not $tsIP -and $retries -lt 10) {
@@ -150,16 +79,18 @@ jobs:
               Start-Sleep -Seconds 5
               $retries++
           }
-
+          
           if (-not $tsIP) {
               Write-Error "Tailscale IP not assigned. Exiting."
               exit 1
           }
           echo "TAILSCALE_IP=$tsIP" >> $env:GITHUB_ENV
-
+      
       - name: Verify RDP Accessibility
         run: |
           Write-Host "Tailscale IP: $env:TAILSCALE_IP"
+          
+          # Test connectivity using Test-NetConnection against the Tailscale IP on port 3389
           $testResult = Test-NetConnection -ComputerName $env:TAILSCALE_IP -Port 3389
           if (-not $testResult.TcpTestSucceeded) {
               Write-Error "TCP connection to RDP port 3389 failed"
@@ -174,8 +105,9 @@ jobs:
           Write-Host "Username: RDP"
           Write-Host "Password: $(echo $env:RDP_CREDS)"
           Write-Host "==================`n"
-
+          
+          # Keep runner active indefinitely (or until manually cancelled)
           while ($true) {
-              Write-Host "[$(Get-Date)] RDP Active - Cancel workflow to terminate"
+              Write-Host "[$(Get-Date)] RDP Active - Use Ctrl+C in workflow to terminate"
               Start-Sleep -Seconds 300
           }
