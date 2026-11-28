@@ -13,8 +13,20 @@ jobs:
         run: |
           Write-Host "Starting fast cleanup..."
 
-          $keepAppx = "*MicrosoftEdge*|*WindowsStore*|*WindowsNotepad*|*DesktopAppInstaller*|*VCLibs*|*UI.Xaml*|*NET.Native*|*SecHealthUI*"
-          Get-AppxPackage | Where-Object { $_.Name -notmatch $keepAppx } | ForEach-Object {
+          $keepAppx = @(
+            "*MicrosoftEdge*",
+            "*WindowsStore*",
+            "*WindowsNotepad*",
+            "*DesktopAppInstaller*",
+            "*VCLibs*",
+            "*UI.Xaml*",
+            "*NET.Native*",
+            "*SecHealthUI*"
+          )
+          Get-AppxPackage | Where-Object {
+            $name = $_.Name
+            -not ($keepAppx | Where-Object { $name -like $_ })
+          } | ForEach-Object {
             try {
               Remove-AppxPackage -Package $_.PackageFullName -ErrorAction Stop
             } catch {}
